@@ -30,6 +30,15 @@ app.post("/login", async (req, res) => {
   }
 });
 
+// Signup goes through the backend, so the frontend never talks to the private subnet
+app.post("/signup", async (req, res) => {
+  try {
+    const response = await axios.post(`${USER_SERVICE_URL}/signup`, req.body);
+    res.status(response.status).json(response.data);
+  } catch (err) {
+    res.status(err.response?.status || 502).json(err.response?.data || { message: "User service unavailable" });
+  }
+});
+
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => console.log(`Auth Service on ${PORT}`));
-

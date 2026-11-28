@@ -25,8 +25,12 @@ app.post("/signup", async (req, res) => {
  }
 });
 app.get("/get-user/:email", async (req, res) => {
+ try {
  const user = await User.findOne({ email: req.params.email });
  res.json(user);
+ } catch (err) {
+ res.status(500).json({ message: "Database error" });
+ }
 });
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => console.log(`User Service on ${PORT}`));
