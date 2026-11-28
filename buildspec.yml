@@ -10,6 +10,7 @@ phases:
     commands:
       - export TAG=$(echo "$CODEBUILD_RESOLVED_SOURCE_VERSION" | cut -c1-7)
       - echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
+
   # push and deploy stay in "build": post_build would run even after a failed build
   build:
     commands:
@@ -18,4 +19,5 @@ phases:
           docker build -t "$DOCKERHUB_USER/$svc:$TAG" "./$svc" || exit 1
           docker push "$DOCKERHUB_USER/$svc:$TAG" || exit 1
         done
+      - export TAG
       - bash deploy/deploy.sh
