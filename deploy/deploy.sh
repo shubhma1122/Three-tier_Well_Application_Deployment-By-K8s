@@ -1,53 +1,28 @@
-#!/usr/bin/env bash
-# Runs in CodeBuild. Deploys to the three EC2 instances through SSM Run Command.
-set -euo pipefail
+#!/bin/bash
+set -e
 
-: "${DOCKERHUB_USER:?}" "${TAG:?}"
-: "${FRONTEND_ID:?}" "${BACKEND_ID:?}" "${DATA_ID:?}"
-: "${BACKEND_IP:?}" "${DATA_IP:?}"
+deploy_service() {
+  local service_tag=$1
+  local image_name=$2
+  local container_name=$3
+  local port_mapping=$4
 
-run_on() {  # run_on <instance-id> <shell script>
-  local id=$1 params cmd status
-  params=$(jq -n --arg s "$2" '{commands: [$s]}')
-  cmd=$(aws ssm send-command --instance-ids "$id" \
-    --document-name AWS-RunShellScript --parameters "$params" \
-    --query Command.CommandId --output text)
-  for _ in $(seq 60); do
-    sleep 5
-    status=$(aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" \
-      --query Status --output text 2>/dev/null || echo Pending)
-    case $status in
-      Success) echo "$id: deployed"; return 0 ;;
-      Failed|Cancelled|TimedOut)
-        aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" \
-          --query StandardErrorContent --output text
-        return 1 ;;
-    esac
-  done
-  echo "$id: timed out waiting for SSM"; return 1
+  echo "Deploying $image_name:$TAG to instances tagged Service=$service_tag..."
+
+  aws ssm send-command \
+    --document-name "AWS-RunShellScript" \
+    --targets "Key=tag:Service,Values=$service_tag" \
+    --parameters 'commands=[
+      "docker pull '"$DOCKERHUB_USER/$image_name:$TAG"'",
+      "docker stop '"$container_name"' || true",
+      "docker rm '"$container_name"' || true",
+      "docker run -d --restart unless-stopped --name '"$container_name"' -p '"$port_mapping"' '"$DOCKERHUB_USER/$image_name:$TAG"'"
+    ]' \
+    --query "Command.CommandId" \
+    --output text
 }
 
-# 1. Private subnet: MongoDB + user-service (MongoDB port is not published)
-run_on "$DATA_ID" "set -e
-docker network inspect app >/dev/null 2>&1 || docker network create app
-docker inspect mongo >/dev/null 2>&1 || docker run -d --name mongo --network app --restart unless-stopped -v mongo-data:/data/db mongo:6
-docker start mongo
-n=0
-until docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1})' >/dev/null 2>&1; do
-  n=\$((n+1)); [ \$n -lt 30 ] || exit 1; sleep 2
-done
-docker pull $DOCKERHUB_USER/user-service:$TAG
-docker rm -f user-service 2>/dev/null || true
-docker run -d --name user-service --network app --restart unless-stopped -p 4000:4000 -e MONGO_URL=mongodb://mongo:27017/micro-users $DOCKERHUB_USER/user-service:$TAG"
-
-# 2. Backend: auth-service
-run_on "$BACKEND_ID" "set -e
-docker pull $DOCKERHUB_USER/auth-service:$TAG
-docker rm -f auth-service 2>/dev/null || true
-docker run -d --name auth-service --restart unless-stopped -p 5000:5000 -e USER_SERVICE_URL=http://$DATA_IP:4000 $DOCKERHUB_USER/auth-service:$TAG"
-
-# 3. Frontend: Nginx. --add-host makes the name in nginx.conf resolve to the backend EC2
-run_on "$FRONTEND_ID" "set -e
-docker pull $DOCKERHUB_USER/web-frontend:$TAG
-docker rm -f web-frontend 2>/dev/null || true
-docker run -d --name web-frontend --restart unless-stopped -p 80:80 --add-host auth-service:$BACKEND_IP $DOCKERHUB_USER/web-frontend:$TAG"
+# Match each service to its EC2 tag, image name, container name, and host:container port
+deploy_service "Frontend"     "web-frontend" "web-frontend" "80:80"
+deploy_service "Backend"      "auth-service" "auth-service" "8080:8080"
+deploy_service "Microservice" "user-service" "user-service" "8081:8081"
